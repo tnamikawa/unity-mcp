@@ -59,7 +59,13 @@ skip the Python configured-limit Editor lookup before admission, retain the hard
 Code-free batches keep their existing Python preflight. It waits for
 `advice.ready_for_code_execution`: compilation, pending compilation/reload,
 Play Mode transition and asset refresh/import block code dispatch. Stable Play
-Mode remains supported. `UNITY_MCP_CODE_IDLE_TIMEOUT_SECONDS` configures this
+Mode remains supported. Staleness (`stale_status`, `observed_at_unix_ms` older
+than 2 seconds) also blocks it, so `observed_at_unix_ms` means "verified against
+the Editor at this time", not "last changed". Unity advances it on every 1-second
+update tick even when nothing changed (re-stamping the cached snapshot instead of
+rebuilding it), and `get_editor_state`, which runs on the main thread, observes
+the Editor before answering, focused or backgrounded. A hung main thread stops
+both and leaves the probe unanswered. `UNITY_MCP_CODE_IDLE_TIMEOUT_SECONDS` configures this
 wait (default 600 seconds; a positive finite value is required).
 
 Idle expiry atomically marks the server slot completed with

@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Reflection;
+using System.Threading;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -60,6 +61,9 @@ namespace MCPForUnity.Editor.Services
         private static string _lastTrackedActivityPhase;
 
         private static JObject _cached;
+
+        // [InitializeOnLoad] runs the static constructor on the main thread.
+        private static readonly int MainThreadId = Thread.CurrentThread.ManagedThreadId;
 
         private sealed class EditorStateSnapshot
         {
@@ -322,19 +326,33 @@ namespace MCPForUnity.Editor.Services
             // Throttle to reduce overhead while keeping the snapshot fresh enough for polling clients.
             double now = EditorApplication.timeSinceStartup;
             // Use GetActualIsCompiling() to avoid isCompiling false positives (issues #549, #1276)
-            bool isCompiling = GetActualIsCompiling();
-
-            // Check for compilation edge transitions (always update on these)
-            bool compilationEdge = isCompiling != _lastIsCompiling;
+            bool compilationEdge = GetActualIsCompiling() != _lastIsCompiling;
 
             if (!compilationEdge && now - _lastUpdateTimeSinceStartup < MinUpdateIntervalSeconds)
             {
                 return;
             }
 
+            _lastUpdateTimeSinceStartup = now;
+            Observe();
+        }
+
+        /// <summary>
+        /// Looks at the Editor on the main thread and records that it did.
+        ///
+        /// observed_at_unix_ms means "the snapshot was verified against the Editor at this
+        /// time", not "the snapshot last changed". The server treats an old value as
+        /// stale_status and holds execute_code, so a quiet, healthy Editor (focused, no
+        /// scene/play/compile change) must keep advancing it. An unchanged look only
+        /// re-stamps the cached object; the full rebuild still happens on change only.
+        /// Every caller is on the main thread, so a hung main thread stops the stamp and
+        /// the staleness check keeps describing an unresponsive Editor.
+        /// </summary>
+        private static void Observe()
+        {
             // Fast state-change detection BEFORE building snapshot.
             // This avoids the expensive BuildSnapshot() call entirely when nothing changed.
-            // These checks are much cheaper than building a full JSON snapshot.
+            bool isCompiling = GetActualIsCompiling();
             var scene = EditorSceneManager.GetActiveScene();
             string scenePath = string.IsNullOrEmpty(scene.path) ? null : scene.path;
             string sceneName = scene.name ?? string.Empty;
@@ -343,30 +361,9 @@ namespace MCPForUnity.Editor.Services
             bool isPaused = EditorApplication.isPaused;
             bool isUpdating = EditorApplication.isUpdating;
             bool testsRunning = TestRunStatus.IsRunning;
+            string activityPhase = GetActivityPhase(testsRunning, isCompiling, isUpdating);
 
-            var activityPhase = "idle";
-            if (testsRunning)
-            {
-                activityPhase = "running_tests";
-            }
-            else if (isCompiling)
-            {
-                activityPhase = "compiling";
-            }
-            else if (_domainReloadPending)
-            {
-                activityPhase = "domain_reload";
-            }
-            else if (isUpdating)
-            {
-                activityPhase = "asset_import";
-            }
-            else if (EditorApplication.isPlayingOrWillChangePlaymode)
-            {
-                activityPhase = "playmode_transition";
-            }
-
-            bool hasChanges = compilationEdge
+            bool hasChanges = isCompiling != _lastIsCompiling
                 || _lastTrackedScenePath != scenePath
                 || _lastTrackedSceneName != sceneName
                 || _lastTrackedIsFocused != isFocused
@@ -378,12 +375,19 @@ namespace MCPForUnity.Editor.Services
 
             if (!hasChanges)
             {
-                // No state change - skip the expensive BuildSnapshot entirely.
-                // This is the key optimization that prevents the 28ms GC spikes.
-                return;
+                // No state change: the cached data is still true now. Skip the expensive
+                // BuildSnapshot (the 28ms GC spikes) and only advance the observation time.
+                lock (LockObj)
+                {
+                    _observedUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    if (_cached != null)
+                    {
+                        _cached["observed_at_unix_ms"] = _observedUnixMs;
+                        return;
+                    }
+                }
             }
 
-            // Update tracked state
             _lastTrackedScenePath = scenePath;
             _lastTrackedSceneName = sceneName;
             _lastTrackedIsFocused = isFocused;
@@ -393,8 +397,17 @@ namespace MCPForUnity.Editor.Services
             _lastTrackedTestsRunning = testsRunning;
             _lastTrackedActivityPhase = activityPhase;
 
-            _lastUpdateTimeSinceStartup = now;
             ForceUpdate("tick");
+        }
+
+        private static string GetActivityPhase(bool testsRunning, bool isCompiling, bool isUpdating)
+        {
+            if (testsRunning) return "running_tests";
+            if (isCompiling) return "compiling";
+            if (_domainReloadPending) return "domain_reload";
+            if (isUpdating) return "asset_import";
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return "playmode_transition";
+            return "idle";
         }
 
         private static void ForceUpdate(string reason)
@@ -422,27 +435,7 @@ namespace MCPForUnity.Editor.Services
             string currentJobId = TestJobManager.CurrentJobId;
             bool isFocused = InternalEditorUtility.isApplicationActive;
 
-            var activityPhase = "idle";
-            if (testsRunning)
-            {
-                activityPhase = "running_tests";
-            }
-            else if (isCompiling)
-            {
-                activityPhase = "compiling";
-            }
-            else if (_domainReloadPending)
-            {
-                activityPhase = "domain_reload";
-            }
-            else if (EditorApplication.isUpdating)
-            {
-                activityPhase = "asset_import";
-            }
-            else if (EditorApplication.isPlayingOrWillChangePlaymode)
-            {
-                activityPhase = "playmode_transition";
-            }
+            string activityPhase = GetActivityPhase(testsRunning, isCompiling, EditorApplication.isUpdating);
 
             var snapshot = new EditorStateSnapshot
             {
@@ -534,6 +527,15 @@ namespace MCPForUnity.Editor.Services
 
         public static JObject GetSnapshot()
         {
+            // get_editor_state is dispatched to the main thread, so answering it is itself
+            // a look at the Editor: observe now instead of returning the last tick's stamp.
+            // This holds focused or backgrounded (where update ticks are throttled).
+            // (A player build answers from the transport thread without calling this.)
+            if (Thread.CurrentThread.ManagedThreadId == MainThreadId)
+            {
+                Observe();
+            }
+
             lock (LockObj)
             {
                 // Defensive: if something went wrong early, rebuild once.
@@ -561,15 +563,6 @@ namespace MCPForUnity.Editor.Services
                     ? new JObject { ["is_running"] = false }
                     : JObject.FromObject(active.Data);
                 clone["execution"]["is_running"] = active != null;
-
-                // When Unity is backgrounded, OnUpdate is throttled and the
-                // cached timestamp grows stale even though the data is current.
-                // Re-stamp only in that case so the server-side staleness check
-                // still fires for genuinely unresponsive editors when focused.
-                if (!InternalEditorUtility.isApplicationActive)
-                {
-                    clone["observed_at_unix_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                }
 
                 return clone;
             }
