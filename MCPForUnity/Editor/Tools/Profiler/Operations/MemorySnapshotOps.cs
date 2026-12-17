@@ -17,6 +17,11 @@ namespace MCPForUnity.Editor.Tools.Profiler
 
         private static bool HasPackage => MemoryProfilerType != null;
 
+        // CaptureFlags 0 captures neither managed nor native objects and yields an empty snapshot.
+        // Use Unity's own default for TakeSnapshot(path, callback):
+        // ManagedObjects (1) | NativeObjects (2) | NativeAllocations (4).
+        private const uint DefaultCaptureFlags = 1u | 2u | 4u;
+
         internal static async Task<object> TakeSnapshotAsync(JObject @params)
         {
             if (!HasPackage)
@@ -98,11 +103,11 @@ namespace MCPForUnity.Editor.Tools.Profiler
                 var takeMethodParams = takeMethod.GetParameters();
                 int paramCount = takeMethodParams.Length;
                 if (paramCount == 4 && takeMethodParams[3].ParameterType == captureFlagsType)
-                    takeMethod.Invoke(null, new object[] { snapshotPath, callback, null, Enum.ToObject(captureFlagsType, 0) });
+                    takeMethod.Invoke(null, new object[] { snapshotPath, callback, null, Enum.ToObject(captureFlagsType, DefaultCaptureFlags) });
                 else if (paramCount == 3 && takeMethodParams[2].ParameterType == captureFlagsType)
-                    takeMethod.Invoke(null, new object[] { snapshotPath, callback, Enum.ToObject(captureFlagsType, 0) });
+                    takeMethod.Invoke(null, new object[] { snapshotPath, callback, Enum.ToObject(captureFlagsType, DefaultCaptureFlags) });
                 else if (paramCount == 4 && takeMethodParams[3].ParameterType == typeof(uint))
-                    takeMethod.Invoke(null, new object[] { snapshotPath, callback, null, 0u });
+                    takeMethod.Invoke(null, new object[] { snapshotPath, callback, null, DefaultCaptureFlags });
                 else if (paramCount == 2)
                     takeMethod.Invoke(null, new object[] { snapshotPath, callback });
                 else

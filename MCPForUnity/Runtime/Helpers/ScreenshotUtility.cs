@@ -168,45 +168,62 @@ namespace MCPForUnity.Runtime.Helpers
         }
 
 #if UNITY_EDITOR
-        // Synchronously drive a WaitForEndOfFrame ScreenshotCapturer by pumping the editor's
-        // player loop. Play-mode only; EditorApplication.Step is a no-op in edit mode.
-        private static Texture2D CaptureCompositedAfterFrame(int superSize, int timeoutSteps = 5)
+        /// <summary>
+        /// Play-mode composited capture for the Editor. Inline ScreenCapture reads the backbuffer before
+        /// UI Toolkit has composited, so the capture waits for WaitForEndOfFrame of the next player frame.
+        /// The task completes from that frame; the player loop is never driven from inside a command
+        /// (EditorApplication.Step from a command runs the PlayerLoop recursively and Unity reports it).
+        /// A paused game is resumed for exactly that frame and paused again.
+        /// </summary>
+        public static System.Threading.Tasks.Task<ScreenshotCaptureResult> CaptureCompositedAsync(
+            string fileName = null,
+            int superSize = 1,
+            bool ensureUniqueFileName = true,
+            bool includeImage = false,
+            int maxResolution = 0,
+            string folderOverride = null,
+            double timeoutSeconds = 10)
         {
-            Texture2D result = null;
-            bool done = false;
-            bool callerReturned = false;
-            var capturer = ScreenshotCapturer.Begin(superSize, tex =>
+            if (!Application.isPlaying)
+                throw new InvalidOperationException("CaptureCompositedAsync requires Play mode. Use CaptureComposited in Edit mode.");
+
+            var tcs = new System.Threading.Tasks.TaskCompletionSource<ScreenshotCaptureResult>();
+            ScreenshotCaptureResult result = PrepareCaptureResult(fileName, superSize, ensureUniqueFileName, folderOverride: folderOverride, isAsync: false);
+            bool wasPaused = UnityEditor.EditorApplication.isPaused;
+            double deadline = UnityEditor.EditorApplication.timeSinceStartup + timeoutSeconds;
+            ScreenshotCapturer capturer = null;
+
+            void Watch()
             {
-                // Late completion after the spin loop timed out: caller will never consume
-                // the texture, so destroy it here to avoid leaking a Unity object.
-                if (callerReturned)
+                if (tcs.Task.IsCompleted)
                 {
-                    if (tex != null) DestroyTexture(tex);
+                    UnityEditor.EditorApplication.update -= Watch;
                     return;
                 }
-                result = tex;
-                done = true;
-            });
-            // Step() pauses play mode as a side effect; restore the prior state so a screenshot
-            // doesn't leave a running game paused (an already-paused game stays paused).
-            bool wasPaused = UnityEditor.EditorApplication.isPaused;
-            try
+                if (UnityEditor.EditorApplication.timeSinceStartup < deadline) return;
+                UnityEditor.EditorApplication.update -= Watch;
+                // The frame never came (e.g. Play mode ended). Remove the capturer with its callback.
+                if (capturer != null) UnityEngine.Object.DestroyImmediate(capturer.gameObject);
+                if (wasPaused && Application.isPlaying) UnityEditor.EditorApplication.isPaused = true;
+                tcs.TrySetException(new TimeoutException(
+                    $"Composited Play-mode screenshot did not receive an end-of-frame within {timeoutSeconds} s."));
+            }
+
+            capturer = ScreenshotCapturer.Begin(result.SuperSize, tex =>
             {
-                for (int i = 0; i < timeoutSteps && !done; i++)
+                if (wasPaused) UnityEditor.EditorApplication.isPaused = true;
+                if (tcs.Task.IsCompleted)
                 {
-                    UnityEditor.EditorApplication.Step();
+                    DestroyTexture(tex);
+                    return;
                 }
-            }
-            finally
-            {
-                if (!wasPaused)
-                    UnityEditor.EditorApplication.isPaused = false;
-            }
-            callerReturned = true;
-            // Timed out: a HideAndDontSave capturer whose frame never came would outlive
-            // play mode (its Start never runs in edit mode). Remove it with its callback.
-            if (!done && capturer != null) UnityEngine.Object.DestroyImmediate(capturer.gameObject);
-            return result;
+                try { tcs.TrySetResult(EncodeComposited(result, tex, fileName, superSize, ensureUniqueFileName, includeImage, maxResolution, folderOverride)); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            });
+            if (wasPaused) UnityEditor.EditorApplication.isPaused = false;
+            UnityEditor.EditorApplication.update += Watch;
+            UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
+            return tcs.Task;
         }
 #endif
 
@@ -214,6 +231,7 @@ namespace MCPForUnity.Runtime.Helpers
         /// Captures a screenshot using ScreenCapture.CaptureScreenshotAsTexture, which captures the
         /// final composited frame including UI Toolkit overlays, post-processing, etc.
         /// Falls back to camera-based capture if ScreenCapture returns null at runtime.
+        /// In the Editor during Play mode use <see cref="CaptureCompositedAsync"/>.
         /// </summary>
         public static ScreenshotCaptureResult CaptureComposited(
             string fileName = null,
@@ -223,22 +241,25 @@ namespace MCPForUnity.Runtime.Helpers
             int maxResolution = 0,
             string folderOverride = null)
         {
+#if UNITY_EDITOR
+            if (Application.isPlaying)
+                throw new InvalidOperationException("In Play mode the Editor needs an end-of-frame capture. Use CaptureCompositedAsync.");
+#endif
             ScreenshotCaptureResult result = PrepareCaptureResult(fileName, superSize, ensureUniqueFileName, folderOverride: folderOverride, isAsync: false);
-            Texture2D tex = null;
+            return EncodeComposited(result, ScreenCapture.CaptureScreenshotAsTexture(result.SuperSize),
+                fileName, superSize, ensureUniqueFileName, includeImage, maxResolution, folderOverride);
+        }
+
+        // Writes the captured texture and builds the result. Takes ownership of tex.
+        private static ScreenshotCaptureResult EncodeComposited(
+            ScreenshotCaptureResult result, Texture2D tex, string fileName, int superSize, bool ensureUniqueFileName,
+            bool includeImage, int maxResolution, string folderOverride)
+        {
             Texture2D downscaled = null;
             string imageBase64 = null;
             int imgW = 0, imgH = 0;
             try
             {
-#if UNITY_EDITOR
-                // In play mode, inline ScreenCapture reads a backbuffer before UITK has
-                // composited; route through WaitForEndOfFrame instead.
-                tex = Application.isPlaying
-                    ? CaptureCompositedAfterFrame(result.SuperSize)
-                    : ScreenCapture.CaptureScreenshotAsTexture(result.SuperSize);
-#else
-                tex = ScreenCapture.CaptureScreenshotAsTexture(result.SuperSize);
-#endif
                 if (tex == null)
                 {
                     // Fallback to camera-based if ScreenCapture fails
@@ -288,6 +309,7 @@ namespace MCPForUnity.Runtime.Helpers
             }
             return result;
         }
+
 
         /// <summary>
         /// Renders a camera to a Texture2D without saving to disk. Used for multi-angle captures.

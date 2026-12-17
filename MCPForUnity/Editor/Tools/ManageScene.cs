@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -283,7 +284,13 @@ namespace MCPForUnity.Editor.Tools
                 case "get_build_settings":
                     return GetBuildSettingsScenes();
                 case "screenshot":
-                    return CaptureScreenshot(cmd);
+                {
+                    object shot = CaptureScreenshot(cmd);
+                    if (shot is Task)
+                        return new ErrorResponse(
+                            "Play-mode screenshots with include_image wait for the end of a frame. Use manage_camera action='screenshot'.");
+                    return shot;
+                }
                 case "scene_view_frame":
                     return FrameSceneView(cmd);
 
@@ -512,6 +519,40 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        /// <summary>
+        /// Screenshot entry for callers that can await. The Play-mode composited capture finishes at the
+        /// end of a later frame, so it is returned as a Task; every other capture completes inline.
+        /// </summary>
+        public static async Task<object> CaptureScreenshotAsync(JObject @params)
+        {
+            object shot = CaptureScreenshot(ToSceneCommand(@params));
+            return shot is Task<object> pending ? await pending : shot;
+        }
+
+        private static async Task<object> CaptureCompositedPlayScreenshot(
+            SceneCommand cmd, string fileName, int superSize, int maxResolution)
+        {
+            try
+            {
+                string folderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
+                ScreenshotCaptureResult result = await ScreenshotUtility.CaptureCompositedAsync(
+                    fileName, superSize, ensureUniqueFileName: true,
+                    includeImage: true, maxResolution: maxResolution,
+                    folderOverride: folderOverride);
+
+                if (ScreenshotUtility.IsUnderAssets(result.ProjectRelativePath))
+                    AssetDatabase.ImportAsset(result.ProjectRelativePath, ImportAssetOptions.ForceSynchronousImport);
+                string cameraName = Camera.main != null ? Camera.main.name : "composited";
+                string message = $"Screenshot captured to '{result.ProjectRelativePath}' (camera: {cameraName}).";
+                return new SuccessResponse(message, BuildScreenshotResponseData(result, cameraName, includeImage: true));
+            }
+            catch (Exception e)
+            {
+                // Same reporting as the inline captures in CaptureScreenshot.
+                return new ErrorResponse($"Error capturing screenshot: {e.Message}");
+            }
+        }
+
         private static object CaptureScreenshot(SceneCommand cmd)
         {
             try
@@ -611,18 +652,8 @@ namespace MCPForUnity.Editor.Tools
                 if (includeImage && Application.isPlaying)
                 {
                     if (!Application.isBatchMode) EnsureGameView();
-
-                    string folderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
-                    ScreenshotCaptureResult result = ScreenshotUtility.CaptureComposited(
-                        fileName, resolvedSuperSize, ensureUniqueFileName: true,
-                        includeImage: true, maxResolution: maxResolution,
-                        folderOverride: folderOverride);
-
-                    if (ScreenshotUtility.IsUnderAssets(result.ProjectRelativePath))
-                        AssetDatabase.ImportAsset(result.ProjectRelativePath, ImportAssetOptions.ForceSynchronousImport);
-                    string cameraName = Camera.main != null ? Camera.main.name : "composited";
-                    string message = $"Screenshot captured to '{result.ProjectRelativePath}' (camera: {cameraName}).";
-                    return new SuccessResponse(message, BuildScreenshotResponseData(result, cameraName, includeImage: true));
+                    // Completes at the end of a later player frame; see CaptureScreenshotAsync.
+                    return CaptureCompositedPlayScreenshot(cmd, fileName, resolvedSuperSize, maxResolution);
                 }
 
                 if (includeImage)
