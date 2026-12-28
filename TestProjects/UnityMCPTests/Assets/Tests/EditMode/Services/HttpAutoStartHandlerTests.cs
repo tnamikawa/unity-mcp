@@ -1,5 +1,10 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using MCPForUnity.Editor.Constants;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
 using UnityEditor;
@@ -155,6 +160,68 @@ namespace MCPForUnityTests.Editor.Services
                 HttpAutoStartHandler.TickDecision.DeferToResume,
                 HttpAutoStartHandler.TickCore(editorBusy: false),
                 "the reload handler owns bridge revival while a resume is pending");
+        }
+
+        // Script probes through the real poll loop without creating a listener or launching a process.
+        private sealed class TestServer : ServerManagementService, IServerManagementService
+        {
+            public Queue<bool> Reachable;
+            public bool LaunchResult;
+            public int Attempts;
+
+            bool IServerManagementService.IsLocalHttpServerReachable() => Reachable.Dequeue();
+            bool IServerManagementService.StartLocalHttpServer(bool quiet)
+            {
+                Assert.IsTrue(quiet);
+                Attempts++;
+                return LaunchResult;
+            }
+        }
+
+        private sealed class TestBridge : BridgeControlService, IBridgeControlService
+        {
+            public Queue<bool> Connections;
+            Task<bool> IBridgeControlService.StartAsync() => Task.FromResult(Connections.Dequeue());
+        }
+
+        [TestCase(true, false, new[] { false, true }, new[] { true }, 1, TestName = "AutoStart_OccupiedPortReusesRecoveredListener")]
+        [TestCase(true, true, new[] { true, false, false, true }, new[] { false, true }, 1, TestName = "AutoStart_ListenerExitsDuringConnectLaunchesOnlyOnce")]
+        [TestCase(true, false, new[] { false, false }, new bool[0], 2, TestName = "AutoStart_PersistentFailureStopsRetrying")]
+        [TestCase(false, true, new[] { false, true }, new[] { true }, 0, TestName = "AutoStart_ReloadReconnectNeverLaunches")]
+        public void LocalStartup(bool allowLaunch, bool launchResult, bool[] probes, bool[] connections, int attempts)
+        {
+            var originalServer = MCPServiceLocator.Server;
+            var originalBridge = MCPServiceLocator.Bridge;
+            var originalScope = EditorPrefs.HasKey(EditorPrefKeys.HttpTransportScope) ? EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope) : null;
+            var server = new TestServer { Reachable = new Queue<bool>(probes), LaunchResult = launchResult };
+            var bridge = new TestBridge { Connections = new Queue<bool>(connections) };
+            try
+            {
+                EditorPrefs.SetBool(EditorPrefKeys.AutoStartOnLoad, true);
+                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
+                // No file at this path: the default local URL applies.
+                HttpEndpointUtility.SetPortFilePathOverrideForTesting(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+                EditorConfigurationCache.Instance.Refresh();
+                SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, true);
+                MCPServiceLocator.Register(server);
+                MCPServiceLocator.Register(bridge);
+
+                var work = HttpAutoStartHandler.WaitForServerAndConnectAsync(allowLaunch, pollDelayMs: 0);
+                Assert.IsTrue(work.IsCompleted);
+                work.GetAwaiter().GetResult();
+                Assert.AreEqual(attempts, server.Attempts);
+                Assert.IsEmpty(server.Reachable);
+                Assert.IsEmpty(bridge.Connections);
+            }
+            finally
+            {
+                MCPServiceLocator.Register(originalServer);
+                MCPServiceLocator.Register(originalBridge);
+                if (originalScope == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpTransportScope);
+                else EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, originalScope);
+                HttpEndpointUtility.SetPortFilePathOverrideForTesting(null);
+                EditorConfigurationCache.Instance.Refresh();
+            }
         }
 
         [Test]

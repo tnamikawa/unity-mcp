@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers; // For Response class
 using MCPForUnity.Runtime.Helpers; // For ScreenshotUtility
 using Newtonsoft.Json.Linq;
@@ -529,30 +530,6 @@ namespace MCPForUnity.Editor.Tools
             return shot is Task<object> pending ? await pending : shot;
         }
 
-        private static async Task<object> CaptureCompositedPlayScreenshot(
-            SceneCommand cmd, string fileName, int superSize, int maxResolution)
-        {
-            try
-            {
-                string folderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
-                ScreenshotCaptureResult result = await ScreenshotUtility.CaptureCompositedAsync(
-                    fileName, superSize, ensureUniqueFileName: true,
-                    includeImage: true, maxResolution: maxResolution,
-                    folderOverride: folderOverride);
-
-                if (ScreenshotUtility.IsUnderAssets(result.ProjectRelativePath))
-                    AssetDatabase.ImportAsset(result.ProjectRelativePath, ImportAssetOptions.ForceSynchronousImport);
-                string cameraName = Camera.main != null ? Camera.main.name : "composited";
-                string message = $"Screenshot captured to '{result.ProjectRelativePath}' (camera: {cameraName}).";
-                return new SuccessResponse(message, BuildScreenshotResponseData(result, cameraName, includeImage: true));
-            }
-            catch (Exception e)
-            {
-                // Same reporting as the inline captures in CaptureScreenshot.
-                return new ErrorResponse($"Error capturing screenshot: {e.Message}");
-            }
-        }
-
         private static object CaptureScreenshot(SceneCommand cmd)
         {
             try
@@ -652,8 +629,9 @@ namespace MCPForUnity.Editor.Tools
                 if (includeImage && Application.isPlaying)
                 {
                     if (!Application.isBatchMode) EnsureGameView();
-                    // Completes at the end of a later player frame; see CaptureScreenshotAsync.
-                    return CaptureCompositedPlayScreenshot(cmd, fileName, resolvedSuperSize, maxResolution);
+                    // A Task<object>, not a response: the capture waits for the end of the frame,
+                    // and CommandRegistry awaits a Task<object> that a synchronous handler returns.
+                    return CaptureCompositedScreenshotAsync(cmd, fileName, resolvedSuperSize, maxResolution);
                 }
 
                 if (includeImage)
@@ -782,7 +760,46 @@ namespace MCPForUnity.Editor.Tools
                 data["imageHeight"] = result.ImageHeight;
             }
 
+            if (result.FallbackReason != null)
+            {
+                data["captureSource"] = "camera_fallback";
+                data["fallbackReason"] = result.FallbackReason;
+            }
+
             return data;
+        }
+
+        private static async Task<object> CaptureCompositedScreenshotAsync(
+            SceneCommand cmd,
+            string fileName,
+            int resolvedSuperSize,
+            int maxResolution)
+        {
+            string folderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
+            ScreenshotCaptureResult result;
+            try
+            {
+                result = await ScreenshotUtility.CaptureCompositedAsync(
+                    fileName, resolvedSuperSize, ensureUniqueFileName: true,
+                    includeImage: true, maxResolution: maxResolution,
+                    folderOverride: folderOverride).ConfigureAwait(true);
+            }
+            catch (Exception e)
+            {
+                // Same reporting as the inline captures in CaptureScreenshot.
+                return new ErrorResponse($"Error capturing screenshot: {e.Message}");
+            }
+
+            if (ScreenshotUtility.IsUnderAssets(result.ProjectRelativePath))
+                AssetDatabase.ImportAsset(result.ProjectRelativePath, ImportAssetOptions.ForceSynchronousImport);
+
+            // A fallback names the camera that actually rendered, which need not be Camera.main.
+            string cameraName = result.FallbackCameraName
+                ?? (Camera.main != null ? Camera.main.name : "composited");
+            string message = $"Screenshot captured to '{result.ProjectRelativePath}' (camera: {cameraName}).";
+            if (result.FallbackReason != null)
+                message += " " + result.FallbackReason;
+            return new SuccessResponse(message, BuildScreenshotResponseData(result, cameraName, includeImage: true));
         }
 
         private static object CaptureSceneViewScreenshot(

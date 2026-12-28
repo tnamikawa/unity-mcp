@@ -113,7 +113,7 @@ async def execute_code(
     result["data"] = response.get("data")
     if result["message"] == "TimeoutError":
         result["message"] = (
-            "Unity response timed out; the C# code may still be running. "
+            "TimeoutError: Unity response timed out; the C# code may still be running. "
             "Query get_execution_status with the original execution ID."
         )
     return result

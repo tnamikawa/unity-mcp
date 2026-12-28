@@ -635,26 +635,23 @@ namespace MCPForUnity.Editor.Tools
             int pageNumber = @params["pageNumber"]?.ToObject<int?>() ?? 1; // Default page number (1-based)
             bool generatePreview = @params["generatePreview"]?.ToObject<bool>() ?? false;
 
+            string folder = string.IsNullOrWhiteSpace(pathScope?.TrimEnd('/', '\\'))
+                ? null
+                : AssetPathUtility.SanitizeAssetPath(pathScope);
+            if (string.IsNullOrEmpty(folder) || !AssetDatabase.IsValidFolder(folder))
+                return new ErrorResponse(
+                    $"Invalid search path '{pathScope}'. Use an existing folder such as 'Assets' for path, and put asset names or queries in searchPattern (search_pattern in MCP)."
+                );
+
+            if (pageSize <= 0 || pageNumber <= 0)
+                return new ErrorResponse("pageSize and pageNumber must be greater than zero.");
+            long startIndex = (long)(pageNumber - 1) * pageSize;
+
             List<string> searchFilters = new List<string>();
             if (!string.IsNullOrEmpty(searchPattern))
                 searchFilters.Add(searchPattern);
             if (!string.IsNullOrEmpty(filterType))
                 searchFilters.Add($"t:{filterType}");
-
-            string[] folderScope = null;
-            if (!string.IsNullOrEmpty(pathScope))
-            {
-                folderScope = new string[] { AssetPathUtility.SanitizeAssetPath(pathScope) };
-                if (!AssetDatabase.IsValidFolder(folderScope[0]))
-                {
-                    // Maybe the user provided a file path instead of a folder?
-                    // We could search in the containing folder, or return an error.
-                    McpLog.Warn(
-                        $"Search path '{folderScope[0]}' is not a valid folder. Searching entire project."
-                    );
-                    folderScope = null; // Search everywhere if path isn't a folder
-                }
-            }
 
             DateTime? filterDateAfter = null;
             if (!string.IsNullOrEmpty(filterDateAfterStr))
@@ -682,12 +679,10 @@ namespace MCPForUnity.Editor.Tools
             {
                 string[] guids = AssetDatabase.FindAssets(
                     string.Join(" ", searchFilters),
-                    folderScope
+                    new[] { folder }
                 );
-                // Match on paths only. Asset data is built for the requested page alone:
-                // building it loads the asset, and loading every match (all textures, meshes
-                // or audio in a project) held their payloads in memory.
-                List<string> matches = new List<string>();
+                List<object> results = new List<object>();
+                int totalFound = 0;
 
                 foreach (string guid in guids)
                 {
@@ -707,22 +702,20 @@ namespace MCPForUnity.Editor.Tools
                         }
                     }
 
-                    matches.Add(assetPath);
+                    // Count every match, but load assets and generate previews only for this page.
+                    if (totalFound >= startIndex && results.Count < pageSize)
+                        results.Add(GetAssetData(assetPath, generatePreview));
+                    totalFound++;
                 }
 
-                int totalFound = matches.Count;
-                int startIndex = Math.Max(0, (pageNumber - 1) * pageSize);
-                var pagedResults = matches.Skip(startIndex).Take(Math.Max(0, pageSize))
-                    .Select(assetPath => GetAssetData(assetPath, generatePreview)).ToList();
-
                 return new SuccessResponse(
-                    $"Found {totalFound} asset(s). Returning page {pageNumber} ({pagedResults.Count} assets).",
+                    $"Found {totalFound} asset(s). Returning page {pageNumber} ({results.Count} assets).",
                     new
                     {
                         totalAssets = totalFound,
                         pageSize = pageSize,
                         pageNumber = pageNumber,
-                        assets = pagedResults,
+                        assets = results,
                     }
                 );
             }

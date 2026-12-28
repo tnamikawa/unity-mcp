@@ -236,6 +236,7 @@ namespace MCPForUnity.Editor.Services.Server
             try { EditorPrefs.DeleteKey(ProjectIdentityUtility.GetProjectScopedKey(EditorPrefKeys.LastLocalHttpServerPidArgsHash)); } catch { }
             try { EditorPrefs.DeleteKey(ProjectIdentityUtility.GetProjectScopedKey(EditorPrefKeys.LastLocalHttpServerPidFilePath)); } catch { }
             try { EditorPrefs.DeleteKey(ProjectIdentityUtility.GetProjectScopedKey(EditorPrefKeys.LastLocalHttpServerInstanceToken)); } catch { }
+            try { EditorPrefs.DeleteKey(ProjectIdentityUtility.GetProjectScopedKey(EditorPrefKeys.LastLocalHttpServerOrigin)); } catch { }
         }
 
         /// <inheritdoc/>

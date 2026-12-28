@@ -373,7 +373,7 @@ async def test_only_code_admission_bypasses_middleware_reconnect_wait(monkeypatc
         resolve.assert_not_called()
     else:
         resolve.assert_awaited_once()
-    ctx.set_state.assert_any_await("unity_instance", "game@1234567890abcdef")
+    ctx.set_state.assert_any_await("unity_instance", "game@1234567890abcdef", serializable=False)
 
 
 def test_rest_command_route_without_mcp_session_cannot_bypass_admission():
