@@ -74,6 +74,25 @@ worker checks its deadline and ownership before dispatch; an expired request has
 no queued execute task that could run later. A readiness probe can be cancelled
 at the deadline because it only reads state.
 
+Some states never become ready by waiting. Unity reports them on the main thread as
+`execution.blocker` in the snapshot, an error response that the worker returns at once
+(`state=not_started`, `execution_started=false`) and that frees the slot:
+
+- `compilation_failed`: the last script compilation failed. `errors` lists file, line,
+  column and message (up to 20; `error_count` is the total). Unity compiles again only
+  after a refresh, so the caller fixes the errors, calls `refresh_unity` with
+  `compile=request`, and runs the code again. The same error with an empty list means
+  Unity dropped a compilation request without starting it (a setup error such as an
+  asmdef cycle, which raises no compilation event); the guard detects this when
+  `isCompiling` is false 5 seconds after the request.
+- `compilation_deferred_by_play_mode`: scripts changed in Play Mode under "Recompile
+  After Finished Playing", so the compilation cannot start before Play Mode ends.
+
+The blocker is absent while a compilation, reload, import or Play Mode change is
+requested or running, so errors of an earlier compilation never fail a newer one.
+`refresh_unity` with `wait_for_ready` returns the same `compilation_failed` errors
+instead of success, except for an asset-only refresh without a compile request.
+
 Unity checks readiness once again on the main thread immediately before starting
 a code-bearing handler. A busy race defers that queued admission without starting
 it, allowing Python to wait again using the same execution ID. Unity adds no

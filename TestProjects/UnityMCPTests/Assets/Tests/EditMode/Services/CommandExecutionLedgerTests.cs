@@ -323,6 +323,16 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void RefusalBeforeStartLeavesTheIdUsableByALaterAttempt()
+        {
+            const string refused = "{\"status\":\"success\",\"result\":{\"success\":false,\"error\":\"compilation_failed\"," +
+                "\"data\":{\"execution_started\":false}}}";
+            Assert.IsNull(ledger.Admit("execute_code", Request(attempt: 1), out var id, out var attempt));
+            Assert.AreEqual(refused, ledger.Complete(id, attempt, refused));
+            Assert.IsNull(ledger.Admit("execute_code", Request(attempt: 2), out _, out _));
+        }
+
+        [Test]
         public void ExpiredResponseStillPreventsReexecution()
         {
             for (int i = 0; i < CommandExecutionLedger.RetainedResponses + 2; i++)

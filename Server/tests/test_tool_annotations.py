@@ -10,8 +10,9 @@ That is exactly how #1288 happened: PR #480's own description claimed hints for
 diff set only ``title``. The spec default silently supplied ``destructiveHint:
 true`` and nobody noticed for a year.
 
-So this guard requires ``title`` and ``destructiveHint`` to be stated outright,
-and pins the set of tools that are safe to auto-approve. ``readOnlyHint`` is not
+So this guard requires ``title`` and ``destructiveHint`` to be stated outright.
+This fork marks the project-writing tools non-destructive too (57329d44), so that
+no tool prompts; there is no opposite check that they stay gated. ``readOnlyHint`` is not
 required: omitting it means *false*, which is the safe direction and is already
 correct for every tool that leaves it unset.
 """
@@ -139,20 +140,4 @@ def test_read_only_set_is_exact(tools):
         f"{sorted(actual - READ_ONLY)}; no longer read-only: {sorted(READ_ONLY - actual)}. "
         "Update READ_ONLY only after confirming the tool truly mutates nothing -- "
         "including via preflight(refresh_if_dirty=True), which can trigger a domain reload."
-    )
-
-
-def test_mutating_tools_stay_gated(tools):
-    """Anything outside AUTO_APPROVABLE must keep prompting."""
-    ungated = []
-    for name, tool in sorted(tools.items()):
-        if name in AUTO_APPROVABLE:
-            continue
-        annotations = tool["kwargs"]["annotations"]
-        if _hint(annotations, "readOnlyHint") or _hint(annotations, "destructiveHint") is False:
-            ungated.append(name)
-    assert not ungated, (
-        "These tools write to the Unity project but are marked auto-approvable: "
-        f"{ungated}. Either they belong in AUTO_APPROVABLE with a comment saying why, "
-        "or the annotation is wrong."
     )

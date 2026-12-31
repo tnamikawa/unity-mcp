@@ -348,6 +348,79 @@ async def test_raw_editor_snapshot_without_advice_waits_until_clear(coordinator,
     assert calls == ["get_editor_state", "get_editor_state", "execute_code"]
 
 
+def failed_compilation(**compilation):
+    return {"success": True, "data": {
+        "compilation": {"has_compile_errors": True, **compilation},
+        "execution": {"is_running": False, "blocker": {"success": False, "error": "compilation_failed", "data": {
+            "error_count": 1, "state": "not_started", "execution_started": False,
+            "errors": [{"file": "Assets/A.cs", "line": 35, "column": 3, "message": "error CS0618"}],
+            "next_action": "Fix the errors, call refresh_unity"}}}}}
+
+
+@pytest.mark.asyncio
+async def test_failed_compilation_is_returned_at_once_and_frees_the_slot(coordinator):
+    state = failed_compilation()
+    calls = []
+
+    async def send(command, params):
+        calls.append(command)
+        return state if command == "get_editor_state" else DONE
+
+    result = await coordinator.run(context(), "unity", "execute_code", PARAMS, send)
+    assert result["error"] == "compilation_failed"
+    assert result["data"]["errors"][0]["file"] == "Assets/A.cs"
+    assert result["data"]["execution_id"] == "first"
+    assert result["data"]["execution_started"] is False
+    assert calls == ["get_editor_state"]
+
+    # The same request runs once the compilation is repaired.
+    state = READY
+    assert await coordinator.run(context(), "unity", "execute_code", PARAMS, send) == DONE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transition", [{"is_compiling": True}, {"is_compile_pending": True}])
+async def test_errors_of_a_previous_compilation_do_not_fail_a_running_one(coordinator, transition):
+    # Unity withholds the blocker while a transition can still clear the old failure.
+    states = [{"success": True, "data": {"compilation": {"has_compile_errors": True, **transition},
+                                         "execution": {"is_running": False, "blocker": None}}}] * 3 + [READY]
+
+    async def send(command, params):
+        return states.pop(0) if command == "get_editor_state" else DONE
+
+    assert await coordinator.run(context(), "unity", "execute_code", PARAMS, send) == DONE
+    assert not states
+
+
+@pytest.mark.asyncio
+async def test_compilation_that_fails_while_waiting_ends_the_wait(coordinator):
+    states = [BUSY, BUSY, failed_compilation()]
+
+    async def send(command, params):
+        assert command == "get_editor_state"
+        return states.pop(0)
+
+    result = await coordinator.run(context(), "unity", "execute_code", PARAMS, send)
+    assert result["error"] == "compilation_failed"
+
+
+@pytest.mark.asyncio
+async def test_compilation_failure_found_at_dispatch_is_final(coordinator):
+    # Unity checks again right before the handler; that refusal carries no execution record.
+    refusal = failed_compilation()["data"]["execution"]["blocker"]
+    sends = []
+
+    async def send(command, params):
+        if command == "get_editor_state":
+            return READY
+        sends.append(params)
+        return refusal
+
+    result = await coordinator.run(context(), "unity", "execute_code", PARAMS, send)
+    assert result["error"] == "compilation_failed"
+    assert len(sends) == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool,params,is_code", [
     ("execute_code", PARAMS, True),

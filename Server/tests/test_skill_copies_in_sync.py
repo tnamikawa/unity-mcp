@@ -17,7 +17,7 @@ def _files(root: Path) -> dict[str, bytes]:
     return {
         path.relative_to(root).as_posix(): path.read_bytes().replace(b"\r\n", b"\n")
         for path in root.rglob("*")
-        if path.is_file()
+        if path.is_file() and path.name != ".DS_Store"  # Finder metadata, git-ignored
     }
 
 

@@ -61,6 +61,26 @@ async def wait_for_editor_ready(ctx: Context, timeout_s: float = 30.0) -> tuple[
     return (False, time.monotonic() - start)
 
 
+async def compilation_failure(ctx: Context) -> MCPResponse | None:
+    """The failed-compilation response while Unity's last compilation is failed, else None."""
+    state_resp = await editor_state.get_editor_state(ctx)
+    state = state_resp.model_dump() if hasattr(state_resp, "model_dump") else state_resp
+    execution = ((state or {}).get("data") or {}).get("execution") or {}
+    blocker = execution.get("blocker") or {}
+    if blocker.get("error") != "compilation_failed":
+        return None
+    details = dict(blocker.get("data") or {})
+    # Those two describe a refused execute_code call, not this refresh.
+    details.pop("state", None)
+    details.pop("execution_started", None)
+    return MCPResponse(
+        success=False,
+        error="compilation_failed",
+        message="The refresh ran, but Unity's script compilation failed.",
+        data=details,
+    )
+
+
 def is_reloading_rejection(resp: Any) -> bool:
     """True when Unity rejected a command because it thinks it is reloading.
 
@@ -166,7 +186,7 @@ async def verify_edit_by_sha(
 
 
 @mcp_for_unity_tool(
-    description="Request a Unity asset database refresh and optionally a script compilation. Can optionally wait for readiness.",
+    description="Request a Unity asset database refresh and optionally a script compilation. Can optionally wait for readiness; then a failed compilation is returned as compilation_failed with its errors.",
     annotations=ToolAnnotations(
         title="Refresh Unity",
         destructiveHint=False,
@@ -262,6 +282,12 @@ async def refresh_unity(
             external_changes_scanner.clear_dirty(inst)
     except Exception:
         pass
+
+    # An asset-only refresh compiles nothing, so an earlier failure is not its result.
+    if ready_confirmed and (compile == "request" or scope != "assets"):
+        failure = await compilation_failure(ctx)
+        if failure is not None:
+            return failure
 
     if recovered_from_disconnect:
         return MCPResponse(

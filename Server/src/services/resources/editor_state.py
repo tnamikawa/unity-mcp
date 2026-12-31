@@ -101,6 +101,8 @@ class EditorStateExecution(BaseModel):
     is_running: bool | None = None
     execution_id: str | None = None
     started_at_unix_ms: int | None = None
+    # Error response of a state that waiting cannot end (failed compilation), or None.
+    blocker: dict[str, Any] | None = None
 
 
 class EditorStateAdvice(BaseModel):

@@ -317,6 +317,13 @@ class CodeExecutionCoordinator:
                     continue
                 last_answer = time.monotonic()
                 data = state.get("data") or {}
+                blocker = (data.get("execution") or {}).get("blocker")
+                if blocker:
+                    # Unity reports this only when no transition is left to wait for: a failed
+                    # compilation stays failed until the caller fixes it and compiles again.
+                    self.store.finish(slot, dict(blocker, data=dict(blocker.get("data") or {},
+                                                                    execution_id=slot.execution_id)))
+                    return
                 # Unity sends the raw snapshot; advice is a Python resource
                 # enrichment, not part of the Editor's wire response.
                 from services.resources.editor_state import _enrich_advice_and_staleness

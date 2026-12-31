@@ -3,9 +3,15 @@ import importlib
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def temporary_data_dir(tmp_path, monkeypatch):
+    # The data dir comes from a different variable on each OS (HOME on macOS). Without this
+    # the tests overwrite the developer's own UUID and milestones.
+    for name in ("HOME", "XDG_DATA_HOME", "APPDATA"):
+        monkeypatch.setenv(name, str(tmp_path))
+
+
 def test_endpoint_rejects_non_http(tmp_path, monkeypatch):
-    # Point data dir to temp to avoid touching real files
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setenv("UNITY_MCP_TELEMETRY_ENDPOINT", "file:///etc/passwd")
 
     # Import the telemetry module
@@ -19,7 +25,6 @@ def test_endpoint_rejects_non_http(tmp_path, monkeypatch):
 
 def test_config_preferred_then_env_override(tmp_path, monkeypatch):
     # Simulate config telemetry endpoint
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.delenv("UNITY_MCP_TELEMETRY_ENDPOINT", raising=False)
 
     # Patch config.telemetry_endpoint via import mocking
@@ -44,7 +49,6 @@ def test_config_preferred_then_env_override(tmp_path, monkeypatch):
 
 
 def test_uuid_preserved_on_malformed_milestones(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
 
     # Import the telemetry module
     telemetry = importlib.import_module("core.telemetry")

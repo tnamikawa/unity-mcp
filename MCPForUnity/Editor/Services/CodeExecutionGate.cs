@@ -66,6 +66,17 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        internal void CompilationNeverStarted()
+        {
+            lock (_lock)
+            {
+                // Unity dropped the request without raising compilationStarted. No compilation or
+                // reload follows, so staying pending would never end.
+                _compilationPending = false;
+                _compilationFailed = true;
+            }
+        }
+
         internal void ReloadCompleted(int generation)
         {
             lock (_lock)
@@ -84,9 +95,11 @@ namespace MCPForUnity.Editor.Services
         {
             if (compiling) return "compiling";
             if (_compilationPending) return "compilation_pending";
-            if (_compilationFailed) return "compilation_failed";
             if (updating) return "asset_update";
             if (changingPlayMode) return "playmode_transition";
+            // Last: reported only when no transition is left that could still clear it, so
+            // callers can treat it as final instead of waiting.
+            if (_compilationFailed) return "compilation_failed";
             return null;
         }
 

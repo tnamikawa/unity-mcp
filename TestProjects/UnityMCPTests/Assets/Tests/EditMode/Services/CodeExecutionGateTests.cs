@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEditor.Compilation;
 
 namespace MCPForUnityTests.Editor.Services
 {
@@ -129,6 +133,55 @@ namespace MCPForUnityTests.Editor.Services
             AssertBlocked(gate, "compilation_pending");
             gate.ReloadCompleted(gate.Generation);
             Assert.IsNull(gate.ReadinessReason(false, false, false));
+        }
+
+        [TestCase(true, false, "asset_update")]
+        [TestCase(false, true, "playmode_transition")]
+        public void FailedCompilationIsReportedOnlyWhenNoTransitionIsLeft(bool updating, bool changing, string expected)
+        {
+            var gate = new CodeExecutionGate(failed: true);
+            Assert.AreEqual("compiling", gate.ReadinessReason(true, updating, changing));
+            Assert.AreEqual(expected, gate.ReadinessReason(false, updating, changing));
+            Assert.AreEqual("compilation_failed", gate.ReadinessReason(false, false, false));
+            gate.CompilationRequested();
+            Assert.AreEqual("compilation_pending", gate.ReadinessReason(false, false, false));
+        }
+
+        [Test]
+        public void RequestThatUnityNeverStartsBecomesAFailureUntilTheNextCompilation()
+        {
+            var gate = new CodeExecutionGate();
+            gate.CompilationRequested();
+            gate.CompilationNeverStarted();
+            AssertBlocked(gate, "compilation_failed");
+            gate.CompilationRequested();
+            gate.CompilationStarted();
+            gate.CompilationFinished(false, editorAssembliesChanged: false);
+            Assert.IsNull(gate.ReadinessReason(false, false, false));
+        }
+
+        [Test]
+        public void CompilationFailureDescribesErrorsAndTheNextStep()
+        {
+            var messages = Enumerable.Range(1, 25).Select(i => new CompilerMessage
+            {
+                type = CompilerMessageType.Error, file = "Assets/A.cs", line = i, column = 3, message = "error CS0618"
+            }).ToList();
+            var response = JObject.FromObject(EditorExecutionGuard.CompilationFailedBlocker(
+                EditorExecutionGuard.DescribeErrors(messages)));
+            Assert.AreEqual("compilation_failed", response.Value<string>("error"));
+            var data = (JObject)response["data"];
+            Assert.AreEqual(25, data.Value<int>("error_count"));
+            Assert.AreEqual(20, ((JArray)data["errors"]).Count);
+            Assert.AreEqual("Assets/A.cs", data["errors"][0].Value<string>("file"));
+            Assert.AreEqual(1, data["errors"][0].Value<int>("line"));
+            Assert.AreEqual("error CS0618", data["errors"][0].Value<string>("message"));
+            Assert.IsFalse(data.Value<bool>("execution_started"));
+            StringAssert.Contains("refresh_unity", data.Value<string>("next_action"));
+
+            var setupError = JObject.FromObject(EditorExecutionGuard.CompilationFailedBlocker(
+                EditorExecutionGuard.DescribeErrors(new List<CompilerMessage>())));
+            StringAssert.Contains("read_console", setupError["data"].Value<string>("next_action"));
         }
 
         [Test]

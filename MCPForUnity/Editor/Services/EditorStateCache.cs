@@ -570,6 +570,9 @@ namespace MCPForUnity.Editor.Services
                     ? new JObject { ["is_running"] = false }
                     : JObject.FromObject(active.Data);
                 clone["execution"]["is_running"] = active != null;
+                // Set only for a state that waiting cannot end; see GetExecutionBlocker.
+                var blocker = EditorExecutionGuard.GetExecutionBlocker();
+                clone["execution"]["blocker"] = blocker == null ? null : JObject.FromObject(blocker);
 
                 return clone;
             }

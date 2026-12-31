@@ -238,7 +238,8 @@ namespace MCPForUnity.Editor.Services
                 if (!entries.TryGetValue(id, out var entry) || entry.Attempt != attempt || entry.State == "not_started")
                     return response;
                 var deferred = JObject.Parse(response)["result"] as JObject;
-                if (entry.State == "queued" && deferred?.Value<string>("error") == "editor_busy")
+                if (entry.State == "queued" && (deferred?.Value<string>("error") == "editor_busy"
+                    || deferred?["data"] is JObject declined && declined.Value<bool?>("execution_started") == false))
                 {
                     // Declined before start; the same send may be repeated as a later attempt.
                     if (entry.LegacyAdmission) entries.Remove(id);

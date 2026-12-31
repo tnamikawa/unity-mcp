@@ -12,7 +12,7 @@ description: "Request a Unity asset database refresh and optionally a script com
 
 ## Description
 
-Request a Unity asset database refresh and optionally a script compilation. Can optionally wait for readiness.
+Request a Unity asset database refresh and optionally a script compilation. Can optionally wait for readiness; then a failed compilation is returned as compilation_failed with its errors.
 
 ## Parameters
 
