@@ -66,11 +66,11 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        internal void CompilationNeverStarted()
+        internal void CompilationFailedWithoutErrors()
         {
             lock (_lock)
             {
-                // Unity dropped the request without raising compilationStarted. No compilation or
+                // Unity dropped the request, or its build ended without compiler messages. No
                 // reload follows, so staying pending would never end.
                 _compilationPending = false;
                 _compilationFailed = true;

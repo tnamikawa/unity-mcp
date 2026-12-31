@@ -84,7 +84,8 @@ namespace MCPForUnity.Editor.Services
             EditorApplication.update += () =>
             {
                 if (_buildingPlayer && !BuildPipeline.isBuildingPlayer) _buildingPlayer = false;
-                DetectStalledCompilation();
+                DetectSilentCompilationFailure();
+                DetectDeferredCompilation();
             };
         }
 
@@ -138,27 +139,30 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private static void DetectStalledCompilation()
+        // An assembly setup error (asmdef cycle, duplicate assembly name...) fails without compiler
+        // messages: Unity logs it and either ends the build with no message (6000.7, cycle added
+        // after a successful compilation) or drops the request without raising compilationStarted.
+        private static void DetectSilentCompilationFailure()
         {
-            double now = EditorApplication.timeSinceStartup;
-            bool compiling = EditorApplication.isCompiling;
+            // isCompiling is true from the request until Unity picks it up.
+            if (EditorApplication.isCompiling || (Gate.CompilationFailed && !Gate.CompilationPending)) return;
+            bool dropped = _compilationRequestedAt.HasValue
+                && EditorApplication.timeSinceStartup - _compilationRequestedAt.Value > StalledSeconds;
+            bool failed = !Gate.CompilationPending && EditorUtility.scriptCompilationFailed;
+            if (!dropped && !failed) return;
+            _compilationRequestedAt = null;
+            Gate.CompilationFailedWithoutErrors();
+            SessionState.SetString(ErrorsKey, DescribeErrors(new List<CompilerMessage>()).ToString(Formatting.None));
+            SaveCompilationState();
+        }
 
-            // isCompiling is true from the request until Unity picks it up. Unity then either raises
-            // compilationStarted or, on a setup error (asmdef cycle, duplicate assembly name...),
-            // logs that error and drops the request without any event.
-            if (_compilationRequestedAt.HasValue && !compiling && now - _compilationRequestedAt.Value > StalledSeconds)
-            {
-                _compilationRequestedAt = null;
-                Gate.CompilationNeverStarted();
-                SessionState.SetString(ErrorsKey, DescribeErrors(new List<CompilerMessage>()).ToString(Formatting.None));
-                SaveCompilationState();
-            }
-
-            // "Recompile After Finished Playing" holds a requested compilation until Play Mode ends.
+        // "Recompile After Finished Playing" holds a requested compilation until Play Mode ends.
+        private static void DetectDeferredCompilation()
+        {
             bool deferred = EditorApplication.isPlaying && !IsChangingPlayMode
-                && compiling && !EditorStateCache.GetActualIsCompiling();
+                && EditorApplication.isCompiling && !EditorStateCache.GetActualIsCompiling();
             if (!deferred) _compilationDeferredSince = null;
-            else if (!_compilationDeferredSince.HasValue) _compilationDeferredSince = now;
+            else if (!_compilationDeferredSince.HasValue) _compilationDeferredSince = EditorApplication.timeSinceStartup;
         }
 
         internal static JObject DescribeErrors(IReadOnlyCollection<CompilerMessage> errors) => new JObject
@@ -185,6 +189,8 @@ namespace MCPForUnity.Editor.Services
                     "Scripts changed during Play Mode and Unity recompiles them only after Play Mode ends. Nothing was executed.",
                     "Stop Play Mode (manage_editor action=stop), then run the code again.");
 
+            // A probe can run before this tick's update callback.
+            DetectSilentCompilationFailure();
             string reason = Gate.ReadinessReason(EditorApplication.isCompiling,
                 EditorApplication.isUpdating, IsChangingPlayMode);
             return reason == "compilation_failed"
@@ -199,8 +205,8 @@ namespace MCPForUnity.Editor.Services
                 ? Blocker("compilation_failed", errors,
                     "Unity's last script compilation failed, so the loaded assemblies are out of date. Nothing was executed.", next)
                 : Blocker("compilation_failed", errors,
-                    "Unity did not start the requested script compilation, usually because of an assembly setup error "
-                    + "(asmdef or plugin). Nothing was executed.", "Read the error with read_console. " + next);
+                    "Unity's last script compilation failed without compiler errors, usually because of an assembly setup "
+                    + "error (asmdef or plugin). Nothing was executed.", "Read the error with read_console. " + next);
         }
 
         private static ErrorResponse Blocker(string error, JObject details, string message, string nextAction)

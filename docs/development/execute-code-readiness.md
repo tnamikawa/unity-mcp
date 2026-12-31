@@ -81,10 +81,10 @@ Some states never become ready by waiting. Unity reports them on the main thread
 - `compilation_failed`: the last script compilation failed. `errors` lists file, line,
   column and message (up to 20; `error_count` is the total). Unity compiles again only
   after a refresh, so the caller fixes the errors, calls `refresh_unity` with
-  `compile=request`, and runs the code again. The same error with an empty list means
-  Unity dropped a compilation request without starting it (a setup error such as an
-  asmdef cycle, which raises no compilation event); the guard detects this when
-  `isCompiling` is false 5 seconds after the request.
+  `compile=request`, and runs the code again. The same error with an empty list is
+  an assembly setup error such as an asmdef cycle, which has no compiler message (read
+  it with `read_console`). The guard detects it from `EditorUtility.scriptCompilationFailed`,
+  or from a request that Unity dropped: `isCompiling` is false 5 seconds after it.
 - `compilation_deferred_by_play_mode`: scripts changed in Play Mode under "Recompile
   After Finished Playing", so the compilation cannot start before Play Mode ends.
 

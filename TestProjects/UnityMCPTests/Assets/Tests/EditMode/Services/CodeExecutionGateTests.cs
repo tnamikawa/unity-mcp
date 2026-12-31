@@ -148,11 +148,11 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
-        public void RequestThatUnityNeverStartsBecomesAFailureUntilTheNextCompilation()
+        public void SilentFailureEndsThePendingStateUntilTheNextCompilation()
         {
             var gate = new CodeExecutionGate();
             gate.CompilationRequested();
-            gate.CompilationNeverStarted();
+            gate.CompilationFailedWithoutErrors();
             AssertBlocked(gate, "compilation_failed");
             gate.CompilationRequested();
             gate.CompilationStarted();
