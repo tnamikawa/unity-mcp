@@ -418,7 +418,8 @@ namespace MCPForUnity.Editor.Tools
             {
                 handlerTask = handlerInfo.AsyncHandler(parameters);
             }
-            catch (Exception ex)
+            // CommandMemoryGuard answers a command that it aborted.
+            catch (Exception ex) when (!(ex is System.Threading.ThreadAbortException))
             {
                 ReportAsyncFailure(commandName, tcs, ex);
                 return;

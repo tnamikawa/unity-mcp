@@ -486,7 +486,16 @@ namespace MCPForUnity.Editor.Services.Transport
 
                 var logType = resourceMeta != null ? "resource" : toolMeta != null ? "tool" : "unknown";
                 var sw = McpLogRecord.IsEnabled ? System.Diagnostics.Stopwatch.StartNew() : null;
-                var result = CommandRegistry.ExecuteCommand(command.type, parameters, pending.CompletionSource);
+                var result = CommandMemoryGuard.Run(
+                    () => CommandRegistry.ExecuteCommand(command.type, parameters, pending.CompletionSource),
+                    error =>
+                    {
+                        // The handler still holds the main thread. End only the caller's wait: the
+                        // ledger keeps further C# execution blocked until the handler returns.
+                        if (pending.ExecutionId != null) Ledger.CancelWait(pending.ExecutionId, pending.Attempt);
+                        pending.ResponseSource.TrySetResult(
+                            JsonConvert.SerializeObject(new { status = "success", result = error }));
+                    });
 
                 if (result == null)
                 {
