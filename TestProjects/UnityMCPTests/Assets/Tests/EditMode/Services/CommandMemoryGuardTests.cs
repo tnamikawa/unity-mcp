@@ -2,10 +2,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using ThreadState = System.Threading.ThreadState;
@@ -17,6 +19,7 @@ namespace MCPForUnityTests.Editor.Services
     {
         private const int Chunk = 4 << 20;
         private const int MaxChunks = 64;
+        private const string TextureName = "CommandMemoryGuardTests";
         private readonly List<IntPtr> _held = new List<IntPtr>();
         private long _limit;
         private int _timeout;
@@ -36,6 +39,7 @@ namespace MCPForUnityTests.Editor.Services
             CommandMemoryGuard.StopTimeoutMs = _timeout;
             foreach (var p in _held) munmap(p, (IntPtr)Chunk);
             _held.Clear();
+            foreach (var t in GuardTextures()) UnityEngine.Object.DestroyImmediate(t);
             Assert.AreEqual(0, (int)(Thread.CurrentThread.ThreadState & ThreadState.AbortRequested),
                 "an abort request was left on the main thread");
         }
@@ -74,6 +78,21 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void ExecutedCode_IsReportedAsStoppedPartway()
+        {
+            // execute_code turns exceptions of the snippet into results; an abort must pass through.
+            var request = new JObject
+            {
+                ["action"] = "execute",
+                ["code"] = "for (int i = 0; i < 64; i++) { var t = new Texture2D(1024, 1024, TextureFormat.RGBA32, false);"
+                    + " t.name = \"" + TextureName + "\"; t.Apply(false, true); System.Threading.Thread.Sleep(5); } return 1;"
+            };
+            var data = Data(CommandMemoryGuard.Run(() => ExecuteCode.HandleCommand(request), Unexpected), "memory_limit_exceeded");
+            StringAssert.Contains("stopped partway", (string)data["message"]);
+            Assert.That(GuardTextures().Length, Is.InRange(1, 63));
+        }
+
+        [Test]
         public void HandlerThatCannotBeStopped_IsAnsweredWhileItRuns()
         {
             CommandMemoryGuard.StopTimeoutMs = 200;
@@ -97,6 +116,9 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsFalse((bool)Data(answer, "memory_limit_stop_failed")["execution_stopped"]);
             Data(result, "memory_limit_exceeded");
         }
+
+        private static UnityEngine.Texture2D[] GuardTextures() =>
+            UnityEngine.Resources.FindObjectsOfTypeAll<UnityEngine.Texture2D>().Where(t => t.name == TextureName).ToArray();
 
         private object Grow()
         {

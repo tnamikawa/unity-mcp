@@ -418,8 +418,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 handlerTask = handlerInfo.AsyncHandler(parameters);
             }
-            // CommandMemoryGuard answers a command that it aborted.
-            catch (Exception ex) when (!(ex is System.Threading.ThreadAbortException))
+            catch (Exception ex)
             {
                 ReportAsyncFailure(commandName, tcs, ex);
                 return;
@@ -481,6 +480,9 @@ namespace MCPForUnity.Editor.Tools
         /// <param name="ex"></param>
         private static void ReportAsyncFailure(string commandName, TaskCompletionSource<string> tcs, Exception ex)
         {
+            // CommandMemoryGuard answers a command that it aborted.
+            if (ex is System.Threading.ThreadAbortException) return;
+
             McpLog.Error($"Error in async command '{commandName}': {ex.Message}\n{ex.StackTrace}");
 
             var errorResponse = new

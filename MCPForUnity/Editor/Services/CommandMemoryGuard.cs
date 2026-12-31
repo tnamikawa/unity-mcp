@@ -69,12 +69,12 @@ namespace MCPForUnity.Editor.Services
                     // A claimed abort that is still on its way has to arrive inside this method.
                     if (Interlocked.CompareExchange(ref state, Finished, Running) != Running) abortSent.WaitOne();
                 }
-                return state == Stopping ? Exceeded(increase, limit, ranToEnd: true) : result;
+                return state == Stopping ? Exceeded(increase, limit, returned: true) : result;
             }
-            catch (Exception ex) when (state == Stopping)
+            catch (Exception) when (state == Stopping)
             {
                 ClearAbort(main);
-                return Exceeded(increase, limit, ranToEnd: !(ex is ThreadAbortException));
+                return Exceeded(increase, limit, returned: false);
             }
             finally
             {
@@ -89,12 +89,12 @@ namespace MCPForUnity.Editor.Services
             if ((main.ThreadState & ThreadState.AbortRequested) != 0) Thread.ResetAbort();
         }
 
-        private static ErrorResponse Exceeded(long increase, long limit, bool ranToEnd) =>
+        private static ErrorResponse Exceeded(long increase, long limit, bool returned) =>
             new ErrorResponse("memory_limit_exceeded", new
             {
                 message = $"Unity's memory grew by {increase >> 20} MB during this command (limit {limit >> 20} MB). "
-                    + (ranToEnd
-                        ? "The command ended without honouring the stop request; its result was discarded."
+                    + (returned
+                        ? "The command handled the stop request itself and returned: it may have run partly or to its end. Its result was discarded."
                         : "The command was stopped partway; side effects made before that remain."),
                 next_action = "Process fewer items per call and release textures and meshes as you go "
                     + "(Object.DestroyImmediate, Resources.UnloadAsset). Memory taken by this command stays allocated until released.",

@@ -147,7 +147,8 @@ namespace MCPForUnity.Editor.Tools
                         break;
                     }
                 }
-                catch (Exception ex)
+                // CommandMemoryGuard answers a batch that it aborted.
+                catch (Exception ex) when (!(ex is System.Threading.ThreadAbortException))
                 {
                     invocationFailureCount++;
                     anyCommandFailed = true;

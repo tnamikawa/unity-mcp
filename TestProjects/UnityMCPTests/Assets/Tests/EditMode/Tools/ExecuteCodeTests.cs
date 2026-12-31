@@ -42,24 +42,37 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void RunningCodeRejectsTransportRetryWithoutWaitingForEditorPump()
         {
-            Assert.IsTrue(EditorExecutionGuard.TryBegin(out var execution, out var busy), busy?.Error);
-            using (execution)
+            // This test holds the main thread, so the first request stays admitted but unstarted.
+            string id = Guid.NewGuid().ToString("N");
+            using var cancel = new CancellationTokenSource();
+            using var admitted = new ManualResetEventSlim();
+            var first = Task.Run(() =>
             {
-                var request = new JObject
-                {
-                    ["type"] = "execute_code",
-                    ["params"] = new JObject { ["action"] = "execute", ["code"] = "return 42;" }
-                };
-                var response = Task.Run(() => TransportCommandDispatcher.ExecuteCommandJsonAsync(
-                    request.ToString(), CancellationToken.None));
-                Assert.IsTrue(response.Wait(TimeSpan.FromSeconds(2)), "Busy requests must not await the blocked Editor thread");
-                var result = JObject.Parse(response.Result)["result"];
+                var reply = TransportCommandDispatcher.ExecuteCommandJsonAsync(ExecuteRequest(id), cancel.Token);
+                admitted.Set();
+                return reply;
+            });
+            try
+            {
+                Assert.IsTrue(admitted.Wait(TimeSpan.FromSeconds(2)));
+                var second = Task.Run(() => TransportCommandDispatcher.ExecuteCommandJsonAsync(
+                    ExecuteRequest(Guid.NewGuid().ToString("N")), CancellationToken.None));
+                Assert.IsTrue(second.Wait(TimeSpan.FromSeconds(2)), "Busy requests must not await the blocked Editor thread");
+                var result = JObject.Parse(second.Result)["result"];
                 Assert.IsFalse(result.Value<bool>("success"));
-                Assert.AreEqual("execution_in_progress", result["data"]?["reason"]?.ToString());
-                Assert.AreEqual(execution.Id, result["data"]?["execution_id"]?.ToString());
-                Assert.IsFalse(result["data"].Value<bool>("execution_stopped"));
+                Assert.AreEqual("execution_in_progress", result.Value<string>("error"));
+                Assert.AreEqual(id, result["data"]?["execution_id"]?.ToString());
             }
+            finally { cancel.Cancel(); }
+            Assert.IsTrue(first.Wait(TimeSpan.FromSeconds(2)));
+            Assert.AreEqual("execution_not_started", JObject.Parse(first.Result)["result"].Value<string>("error"));
         }
+
+        private static string ExecuteRequest(string executionId) => new JObject
+        {
+            ["type"] = "execute_code",
+            ["params"] = new JObject { ["action"] = "execute", ["code"] = "return 42;", ["execution_id"] = executionId }
+        }.ToString();
 
         [Test]
         public void SafetyChecksFalseDoesNotBypassRunningExecution()

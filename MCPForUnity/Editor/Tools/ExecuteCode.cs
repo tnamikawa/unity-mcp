@@ -139,7 +139,8 @@ namespace MCPForUnity.Editor.Tools
                 AddToHistory(code, result, elapsed, safetyChecks, compiler);
                 return result;
             }
-            catch (Exception e)
+            // CommandMemoryGuard answers an execution that it aborted.
+            catch (Exception e) when (!(e is System.Threading.ThreadAbortException))
             {
                 McpLog.Error($"[ExecuteCode] Execution failed: {e}");
                 var errorResult = new ErrorResponse($"Execution failed: {e.Message}");
@@ -287,11 +288,11 @@ namespace MCPForUnity.Editor.Tools
             {
                 result = method.Invoke(null, null);
             }
-            catch (TargetInvocationException tie)
+            catch (TargetInvocationException tie) when (!(tie.InnerException is System.Threading.ThreadAbortException))
             {
                 executionError = tie.InnerException ?? tie;
             }
-            catch (Exception e)
+            catch (Exception e) when (!(e is TargetInvocationException || e is System.Threading.ThreadAbortException))
             {
                 executionError = e;
             }
